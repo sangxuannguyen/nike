@@ -51,7 +51,7 @@ $where_sql = ' WHERE ' . implode(' AND ', $where);
 switch ($sort) {
     case 'price_asc':  $order_sql = " ORDER BY ($effectivePriceSql) ASC, p.product_id DESC";  break;
     case 'price_desc': $order_sql = " ORDER BY ($effectivePriceSql) DESC, p.product_id DESC"; break;
-    default:           $sort = 'newest'; $order_sql = ' ORDER BY p.product_id DESC';         break;
+    default:           $sort = 'newest'; $order_sql = " ORDER BY (p.badge = 'new') DESC, p.created_at DESC, p.product_id DESC"; break;
 }
 
 // 3. Đếm tổng để phân trang
@@ -68,7 +68,7 @@ $sql = 'SELECT p.product_id, p.name, p.base_price, p.sale_price, p.badge, p.thum
           INNER JOIN category c ON p.category_id = c.category_id
           LEFT JOIN review r ON r.product_id = p.product_id AND r.status = \'visible\'
         ' . $where_sql . '
-         GROUP BY p.product_id, p.name, p.base_price, p.sale_price, p.badge, p.thumbnail, c.category_id, c.name
+         GROUP BY p.product_id, p.name, p.base_price, p.sale_price, p.badge, p.thumbnail, p.created_at, c.category_id, c.name
         ' . $order_sql . ' LIMIT ' . (int)PRODUCTS_PER_PAGE . ' OFFSET ' . (int)$offset;
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
