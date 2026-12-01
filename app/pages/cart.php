@@ -1,183 +1,132 @@
 <?php
-if (!defined('SECURE_CHECK')) exit('Access denied');
+// Hành động giỏ hàng và voucher. Giỏ hàng lưu trong CSDL, gắn với từng VARIANT (size + màu).
+if (!defined('SECURE_CHECK')) {
+    exit('Access denied');
+}
 
-$uid   = (int)$_SESSION['user']['user_id'];
-$lines = get_cart_lines(get_or_create_cart_id($uid));
-$subtotal = cart_subtotal($lines);
+function action_cart_add(): void
+{
+    require_login();
+    $uid       = (int)$_SESSION['user']['user_id'];
+    $variantId = post_int('variant_id');
+    $qty       = post_int('quantity');
+    $return    = safe_return_url(post_str('return'), 'index.php?page=cart');
 
-// Voucher: session chỉ lưu MÃ, số tiền giảm luôn được tính lại tại đây
-$voucher = null;
-$discount = 0.0;
-$voucher_error = '';
-$code = (string)($_SESSION['voucher_code'] ?? '');
-if ($code !== '') {
-    $v = find_voucher($code);
-    [$ok, $msg] = voucher_check($v, $subtotal, $uid);
+    if ($variantId <= 0 || $qty < 1 || $qty > MAX_QTY_PER_ITEM) {
+        flash_set('error', 'Vui lòng chọn size/màu và số lượng hợp lệ (1-' . MAX_QTY_PER_ITEM . ').');
+        redirect($return);
+    }
+
+    $s = db()->prepare(
+        "SELECT v.stock_quantity, p.name FROM product_variant v JOIN product p ON p.product_id = v.product_id
+          WHERE v.variant_id = ? AND v.status = 'active' AND p.status = 'active'"
+    );
+    $s->execute([$variantId]);
+    $v = $s->fetch();
+    if (!$v) {
+        flash_set('error', 'Phiên bản sản phẩm này không còn bán.');
+        redirect($return);
+    }
+
+    $cartId = get_or_create_cart_id($uid);
+    $s = db()->prepare('SELECT COALESCE(SUM(quantity), 0) FROM cart_item WHERE cart_id = ? AND variant_id = ?');
+    $s->execute([$cartId, $variantId]);
+    $inCart = (int)$s->fetchColumn();
+
+    $newQty = min($inCart + $qty, MAX_QTY_PER_ITEM);
+    if ($newQty > (int)$v['stock_quantity']) {
+        flash_set('error', 'Chỉ còn ' . (int)$v['stock_quantity'] . ' sản phẩm trong kho (bạn đã có ' . $inCart . ' trong giỏ).');
+        redirect($return);
+    }
+
+    // UNIQUE(cart_id, variant_id): nếu đã có thì cập nhật số lượng thay vì thêm dòng mới
+    db()->prepare(
+        'INSERT INTO cart_item (cart_id, variant_id, quantity) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE quantity = ?'
+    )->execute([$cartId, $variantId, $newQty, $newQty]);
+
+    if (post_str('buy_now') === '1') {
+        redirect('index.php?page=checkout');
+    }
+    flash_set('success', 'Đã thêm "' . $v['name'] . '" vào giỏ hàng.');
+    redirect($return);
+}
+
+function action_cart_update(): void
+{
+    require_login();
+    $uid    = (int)$_SESSION['user']['user_id'];
+    $itemId = post_int('cart_item_id');
+    $qty    = post_int('quantity');
+    $back   = safe_return_url(post_str('return'), 'index.php?page=cart');
+
+    // chỉ lấy dòng thuộc giỏ của CHÍNH người này (chống sửa giỏ người khác)
+    $s = db()->prepare(
+        'SELECT ci.cart_item_id, v.stock_quantity FROM cart_item ci
+           JOIN cart ca ON ca.cart_id = ci.cart_id
+           JOIN product_variant v ON v.variant_id = ci.variant_id
+          WHERE ci.cart_item_id = ? AND ca.user_id = ?'
+    );
+    $s->execute([$itemId, $uid]);
+    $row = $s->fetch();
+    if (!$row) {
+        flash_set('error', 'Không tìm thấy sản phẩm trong giỏ.');
+        redirect($back);
+    }
+
+    if ($qty <= 0) {
+        db()->prepare('DELETE FROM cart_item WHERE cart_item_id = ?')->execute([$itemId]);
+        flash_set('info', 'Đã xóa sản phẩm khỏi giỏ.');
+    } elseif ($qty > MAX_QTY_PER_ITEM || $qty > (int)$row['stock_quantity']) {
+        flash_set('error', 'Số lượng tối đa có thể mua là ' . min(MAX_QTY_PER_ITEM, (int)$row['stock_quantity']) . '.');
+    } else {
+        db()->prepare('UPDATE cart_item SET quantity = ? WHERE cart_item_id = ?')->execute([$qty, $itemId]);
+    }
+    redirect($back);
+}
+
+function action_cart_remove(): void
+{
+    require_login();
+    $back = safe_return_url(post_str('return'), 'index.php?page=cart');
+    $s = db()->prepare(
+        'DELETE ci FROM cart_item ci JOIN cart ca ON ca.cart_id = ci.cart_id
+          WHERE ci.cart_item_id = ? AND ca.user_id = ?'
+    );
+    $s->execute([post_int('cart_item_id'), (int)$_SESSION['user']['user_id']]);
+    flash_set('info', 'Đã xóa sản phẩm khỏi giỏ.');
+    redirect($back);
+}
+
+function action_apply_voucher(): void
+{
+    require_login();
+    $uid  = (int)$_SESSION['user']['user_id'];
+    $code = strtoupper(post_str('voucher_code'));
+    $back = safe_return_url(post_str('return'), 'index.php?page=cart');
+
+    if ($code === '') {
+        flash_set('error', 'Vui lòng nhập mã giảm giá.');
+        redirect($back);
+    }
+    $lines    = get_cart_lines(get_or_create_cart_id($uid));
+    $subtotal = cart_subtotal($lines);
+    [$ok, $msg] = voucher_check(find_voucher($code), $subtotal, $uid);
+
     if ($ok) {
-        $voucher  = $v;
-        $discount = voucher_discount($v, $subtotal);
+        $_SESSION['voucher_code'] = $code; // chỉ lưu MÃ; số tiền giảm luôn được tính lại ở server
+        flash_set('success', 'Đã áp dụng mã ' . $code . '.');
     } else {
         unset($_SESSION['voucher_code']);
-        $voucher_error = $msg;
+        flash_set('error', $msg);
     }
+    redirect($back);
 }
-$totals = calc_totals($subtotal, $discount);
 
-$item_count = 0;
-$has_problem = false;
-foreach ($lines as $l) {
-    $item_count += $l['quantity'];
-    if (!$l['available']) $has_problem = true;
+function action_remove_voucher(): void
+{
+    require_login();
+    unset($_SESSION['voucher_code']);
+    flash_set('info', 'Đã bỏ mã giảm giá.');
+    redirect(safe_return_url(post_str('return'), 'index.php?page=cart'));
 }
-?>
-<main class="cart-main">
-  <div class="container cart-layout">
-    <div class="breadcrumbs">Trang chủ / Giỏ hàng</div>
-    <div class="page-head">
-      <h1>Giỏ hàng của bạn</h1>
-      <span><?php echo count($lines); ?> sản phẩm</span>
-    </div>
-
-    <?php if ($voucher_error !== ''): ?>
-      <div class="flash flash-error"><?php echo e($voucher_error); ?></div>
-    <?php endif; ?>
-
-    <?php if (!$lines): ?>
-      <div class="empty-state">
-        <p>Giỏ hàng đang trống.</p>
-        <a href="index.php?page=catalog" class="btn btn-dark">Tiếp tục mua sắm</a>
-      </div>
-    <?php else: ?>
-    <div class="cart-content">
-      <div class="cart-items-panel">
-        <div class="promo-banner">
-          <span class="promo-icon" aria-hidden="true">✓</span>
-          <?php if ($subtotal >= FREE_SHIP_FROM): ?>
-            <span>Đơn hàng của bạn được miễn phí vận chuyển.</span>
-          <?php else: ?>
-            <span>Mua thêm <?php echo e(format_vnd(FREE_SHIP_FROM - $subtotal)); ?> để được miễn phí vận chuyển.</span>
-          <?php endif; ?>
-        </div>
-
-        <?php foreach ($lines as $l): ?>
-        <article class="cart-item">
-          <img src="<?php echo e(img_url($l['thumbnail'])); ?>" alt="<?php echo e($l['name']); ?>"
-               onerror="this.onerror=null; this.src='public/assets/imgs/placeholder.svg';" />
-          <div class="item-info">
-            <div class="item-top">
-              <h2><a href="index.php?page=product&id=<?php echo (int)$l['product_id']; ?>"><?php echo e($l['name']); ?></a></h2>
-              <strong>
-                <?php echo e(format_vnd($l['line_total'])); ?>
-              </strong>
-            </div>
-            <div class="meta">
-              Đơn giá: <?php echo e(format_vnd($l['unit_price'])); ?>
-              <?php if ($l['flash_item_id'] !== null): ?>
-                <s class="muted"><?php echo e(format_vnd($l['regular_price'])); ?></s> <span class="badge badge-sale">⚡ Flash sale</span>
-              <?php endif; ?>
-            </div>
-            <div class="meta"><?php echo e($l['color']); ?> · SKU <?php echo e($l['sku']); ?></div>
-            <div class="size-row"><span>Size: EU <?php echo e($l['size']); ?></span></div>
-            <?php if (!$l['available']): ?>
-              <div class="flash flash-error">
-                <?php echo ((int)$l['stock_quantity'] <= 0 || $l['v_status'] !== 'active' || $l['p_status'] !== 'active')
-                    ? 'Sản phẩm này đã hết hàng hoặc ngừng bán. Hãy xóa khỏi giỏ.'
-                    : 'Chỉ còn ' . (int)$l['stock_quantity'] . ' sản phẩm. Hãy giảm số lượng.'; ?>
-              </div>
-            <?php endif; ?>
-            <div class="controls-row">
-              <div class="qty-box" aria-label="Số lượng">
-                <form method="post" action="index.php">
-                  <?php echo csrf_field(); ?>
-                  <input type="hidden" name="action" value="cart_update">
-                  <input type="hidden" name="cart_item_id" value="<?php echo (int)$l['cart_item_id']; ?>">
-                  <input type="hidden" name="quantity" value="<?php echo (int)$l['quantity'] - 1; ?>">
-                  <button type="submit" aria-label="Giảm số lượng">−</button>
-                </form>
-                <span><?php echo (int)$l['quantity']; ?></span>
-                <form method="post" action="index.php">
-                  <?php echo csrf_field(); ?>
-                  <input type="hidden" name="action" value="cart_update">
-                  <input type="hidden" name="cart_item_id" value="<?php echo (int)$l['cart_item_id']; ?>">
-                  <input type="hidden" name="quantity" value="<?php echo (int)$l['quantity'] + 1; ?>">
-                  <button type="submit" aria-label="Tăng số lượng">+</button>
-                </form>
-              </div>
-              <div class="item-actions">
-                <form method="post" action="index.php">
-                  <?php echo csrf_field(); ?>
-                  <input type="hidden" name="action" value="cart_remove">
-                  <input type="hidden" name="cart_item_id" value="<?php echo (int)$l['cart_item_id']; ?>">
-                  <button type="submit" class="delete-btn" aria-label="Xóa sản phẩm"><span aria-hidden="true">✕</span></button>
-                </form>
-              </div>
-            </div>
-          </div>
-        </article>
-        <?php endforeach; ?>
-
-        <div class="cart-footer">
-          <a href="index.php?page=catalog" class="continue-link">← Tiếp tục mua sắm</a>
-          <span><?php echo count($lines); ?> sản phẩm · <?php echo (int)$item_count; ?> đôi giày</span>
-        </div>
-      </div>
-
-      <aside class="summary-panel" aria-label="Tóm tắt đơn hàng">
-        <div class="summary-card">
-          <h3>Tóm tắt đơn hàng</h3>
-
-          <?php if ($voucher): ?>
-            <form method="post" action="index.php" class="coupon-box">
-              <?php echo csrf_field(); ?>
-              <input type="hidden" name="action" value="remove_voucher">
-              <span>Mã <strong><?php echo e($voucher['code']); ?></strong> đã áp dụng</span>
-              <button type="submit">Bỏ</button>
-            </form>
-          <?php else: ?>
-            <form method="post" action="index.php" class="coupon-box">
-              <?php echo csrf_field(); ?>
-              <input type="hidden" name="action" value="apply_voucher">
-              <input type="text" name="voucher_code" maxlength="30" placeholder="Nhập mã ưu đãi" aria-label="Mã ưu đãi">
-              <button type="submit">Áp dụng</button>
-            </form>
-          <?php endif; ?>
-
-          <div class="summary-row">
-            <span>Tạm tính (<?php echo (int)$item_count; ?> sản phẩm)</span>
-            <strong><?php echo e(format_vnd($totals['subtotal'])); ?></strong>
-          </div>
-          <div class="summary-row">
-            <span>Phí vận chuyển</span>
-            <strong><?php echo $totals['shipping'] > 0 ? e(format_vnd($totals['shipping'])) : 'Miễn phí'; ?></strong>
-          </div>
-          <div class="summary-row">
-            <span>Giảm giá</span>
-            <strong>−<?php echo e(format_vnd($totals['discount'])); ?></strong>
-          </div>
-          <div class="divider"></div>
-          <div class="summary-row total-row">
-            <span>Tổng cộng</span>
-            <strong><?php echo e(format_vnd($totals['final'])); ?></strong>
-          </div>
-          <div class="vat-text">Đã bao gồm VAT</div>
-
-          <?php if ($has_problem): ?>
-            <div class="flash flash-error">Vui lòng xử lý các sản phẩm báo lỗi trước khi thanh toán.</div>
-          <?php else: ?>
-            <a class="primary-btn" href="index.php?page=checkout">Thanh toán</a>
-          <?php endif; ?>
-          <div class="secure-row">
-            <span class="secure-icon" aria-hidden="true"></span>
-            <span>Thông tin của bạn được bảo mật</span>
-          </div>
-        </div>
-
-        <div class="help-box">
-          <h4>Cần hỗ trợ với đơn hàng?</h4>
-          <p>Gọi 1900 6868 (9:00–18:00)<br />Hoặc nhắn tin để được tư vấn chọn size.</p>
-        </div>
-      </aside>
-    </div>
-    <?php endif; ?>
-  </div>
-</main>
