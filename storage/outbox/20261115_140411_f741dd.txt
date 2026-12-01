@@ -1,0 +1,17 @@
+TO: admin@giaydep.local
+SUBJECT: Xác nhận đặt hàng thành công - Đơn hàng #6
+DATE: 2026-11-15T14:04:11+07:00
+
+Xin chào Quản trị viên,
+
+Xác nhận đặt hàng thành công - Đơn hàng #6
+
+Mã đơn: #6
+Tổng tiền: 5.200.000 ₫
+Phương thức: Chuyển khoản
+Địa chỉ giao: fdsfsdfsdfsdfsdfsdfsdfsd
+
+Danh sách sản phẩm:
+- Sneaker trắng Classic (Size 41, Trắng) x10 = 5.200.000 ₫
+
+Trân trọng cảm ơn bạn!
