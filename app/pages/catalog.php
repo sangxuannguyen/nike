@@ -35,21 +35,23 @@ if ($q !== '') {
     $where[]  = 'p.name LIKE ?';
     $params[] = '%' . addcslashes($q, '%_\\') . '%';
 }
+$effectivePriceSql = 'CASE WHEN p.sale_price IS NOT NULL AND p.sale_price > 0 AND p.sale_price < p.base_price THEN p.sale_price ELSE p.base_price END';
+
 if ($price_min !== null) {
-    $where[]  = 'p.base_price >= ?';
+    $where[]  = "($effectivePriceSql) >= ?";
     $params[] = $price_min;
 }
 if ($price_max !== null) {
-    $where[]  = 'p.base_price <= ?';
+    $where[]  = "($effectivePriceSql) <= ?";
     $params[] = $price_max;
 }
 $where_sql = ' WHERE ' . implode(' AND ', $where);
 
 // ORDER BY không thể dùng tham số => chỉ cho phép các giá trị trong whitelist
 switch ($sort) {
-    case 'price_asc':  $order_sql = ' ORDER BY p.base_price ASC, p.product_id DESC';  break;
-    case 'price_desc': $order_sql = ' ORDER BY p.base_price DESC, p.product_id DESC'; break;
-    default:           $sort = 'newest'; $order_sql = ' ORDER BY p.product_id DESC';  break;
+    case 'price_asc':  $order_sql = " ORDER BY ($effectivePriceSql) ASC, p.product_id DESC";  break;
+    case 'price_desc': $order_sql = " ORDER BY ($effectivePriceSql) DESC, p.product_id DESC"; break;
+    default:           $sort = 'newest'; $order_sql = ' ORDER BY p.product_id DESC';         break;
 }
 
 // 3. Đếm tổng để phân trang
@@ -99,8 +101,8 @@ if ($q !== '') {
             <?php endforeach; ?>
             <select name="sort" class="nut_sapxep_do" onchange="this.form.submit()">
                 <option value="newest" <?php echo ($sort === 'newest') ? 'selected' : ''; ?>>SẮP XẾP: MỚI NHẤT</option>
-                <option value="price_asc" <?php echo ($sort === 'price_asc') ? 'selected' : ''; ?>>SẮP XẾP: GIÁ THẤP -> CAO</option>
-                <option value="price_desc" <?php echo ($sort === 'price_desc') ? 'selected' : ''; ?>>SẮP XẾP: GIÁ CAO -> THẤP</option>
+                <option value="price_asc" <?php echo ($sort === 'price_asc') ? 'selected' : ''; ?>>SẮP XẾP: GIÁ THẤP -> CAO (SAU SALE)</option>
+                <option value="price_desc" <?php echo ($sort === 'price_desc') ? 'selected' : ''; ?>>SẮP XẾP: GIÁ CAO -> THẤP (SAU SALE)</option>
             </select>
         </form>
     </div>
